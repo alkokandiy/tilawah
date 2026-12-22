@@ -1368,3 +1368,110 @@ class VisualiserTest(unittest.TestCase):
         self.assertTrue(rows, "the meter returned nothing")
         self.assertIn("\u2588", rows[0],
                       "the top row of the meter must be reachable")
+
+
+class TitleTest(unittest.TestCase):
+    """Real shelf titles, written by uploaders, not by us."""
+
+    NAMES = ["Yasser Al-Dosari", "Mohammed Al-Lohaidan", "Asim Al-Luhaidan",
+             "Ahmad Al-Ajmy", "Ahmad Talib bin Humaid", "Abdullah Qaulan",
+             "Ahmad Saud", "Shaik Abu Bakr Al Shatri", "Mishary Alafasi",
+             "Abdulbari Mohammad", "Abdul Aziz Al-Ahmad"]
+
+    def p(self, title):
+        from tilawah import titles
+        return titles.pretty(title, self.NAMES, 0)
+
+    def test_it_finds_the_surah_and_the_reciter(self):
+        self.assertEqual(
+            self.p("Soothing recitation of Surah Waqiah by Yasser al Dosari, "
+                   "MUST WATCH!!!"),
+            "056 Al-Waqi'ah  \u00b7  Yasser Al-Dosari")
+
+    def test_a_reciter_named_after_a_surah_is_not_the_surah(self):
+        # "Surah At-Tur ... by Muhammad Al-Luhaidan" was read as surah 47,
+        # Muhammad, because the reciter is called Muhammad.
+        out = self.p("Surah At-Tur (Complete | 1-49) by Muhammad Al-Luhaidan "
+                     "- QURAN is LIFE")
+        self.assertTrue(out.startswith("052 At-Tur"), out)
+
+    def test_it_reads_a_surah_number(self):
+        out = self.p("Muhammad al-Luhaydan - Surah 19 \u00abMaryam\u00bb")
+        self.assertTrue(out.startswith("019 Maryam"), out)
+
+    def test_it_keeps_the_ayat(self):
+        out = self.p("Remember me I'll Remember you | Sheikh Muhammad "
+                     "Al-Luhaidan | Surah Al-Baqarah | Ayah 150-157 | 1446")
+        self.assertIn("002 Al-Baqarah", out)
+        self.assertIn("ayah 150-157", out)
+
+    def test_it_reads_an_arabic_title(self):
+        out = self.p("\u0633\u0648\u0631\u0629 \u0627\u0644\u0645\u0624\u0645\u0646\u0648\u0646 (63-98) "
+                     "\u0634\u064a\u062e \u0627\u0628\u0648 \u0628\u0643\u0631 \u0627\u0644\u0634\u0627\u0637\u0631\u064a")
+        self.assertTrue(out.startswith("023 Al-Mu'minun"), out)
+
+    def test_it_will_not_guess_a_reciter(self):
+        # One word cannot be both halves of the evidence: "Ahmad" was
+        # matching both the first name and, loosely, the nisba Humaid.
+        out = self.p("Surah Maryam | Ahmad Al Amin")
+        self.assertEqual(out, "019 Maryam")
+
+    def test_a_shared_nisba_is_left_unattributed(self):
+        # Asim and Mohammed Al-Lohaidan cannot be told apart from the nisba.
+        from tilawah import titles
+        self.assertIsNone(titles.find_reciter("Al-Luhaidan recitation",
+                                              ["Asim Al-Luhaidan",
+                                               "Mohammed Al-Lohaidan"]))
+
+    def test_a_common_word_is_not_a_name(self):
+        from tilawah import titles
+        self.assertIsNone(
+            titles.find_reciter("Surah Al-Qalam Quran recitation",
+                                ["Abdullah Qaulan"]))
+
+    def test_a_sentence_that_is_not_a_surah_survives(self):
+        self.assertEqual(self.p("Who is Allah?"), "Who is Allah?")
+
+    def test_clickbait_goes(self):
+        from tilawah import titles
+        out = titles.clean("Amazing recitation!!! #quran #shorts")
+        self.assertNotIn("#", out)
+        self.assertNotIn("!!!", out)
+
+
+class SearchTest(unittest.TestCase):
+    def test_search_reaches_past_the_curated_list(self):
+        # Searching only the Top 20 returned nothing for the other 226, with
+        # no sign that they existed.
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        recs = [{"id": i, "name": n, "moshaf": [{"name": "Hafs", "server": "s",
+                                                 "surah_list": "1,2"}]}
+                for i, n in enumerate(["Mishary Alafasi", "Obscure Reciter"], 1)]
+        app = App(store, dict(config.DEFAULTS), Player(store=None,
+                  backend=DummyBackend()), recs, d, refresh=False)
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        app.show_all = False
+        app.filter = "obscure"
+        names = [r["name"] for r in app.visible_reciters()]
+        self.assertIn("Obscure Reciter", names)
+
+    def test_escape_clears_the_search(self):
+        # Esc left the typed text behind, so the list stayed empty and the
+        # user could not tell why.
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        app = App(store, dict(config.DEFAULTS), Player(store=None,
+                  backend=DummyBackend()), [], d, refresh=False)
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        app.mode = "search"
+        app.filter = "?"
+        app._key(27)
+        self.assertEqual(app.filter, "")
+        self.assertEqual(app.mode, "browse")

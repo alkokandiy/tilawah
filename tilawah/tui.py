@@ -211,7 +211,20 @@ class App:
         if not self.filter:
             return pool
         q = self.filter.lower()
-        return [r for r in pool if q in r["name"].lower() or q == str(r["id"])]
+
+        def hit(r):
+            return q in r["name"].lower() or q == str(r["id"])
+
+        found = [r for r in pool if hit(r)]
+        if found or self.show_all:
+            return found
+        # Searching only the curated twenty meant a search for anyone else
+        # came back empty, with no hint that two hundred more existed behind
+        # a key the user had no reason to know about. Search widens by
+        # itself; the panel header says when it has.
+        wider = [r for r in self.reciters if hit(r)]
+        self._searched_all = bool(wider)
+        return wider
 
     def current_moshaf(self, rs=None):
         rs = self.visible_reciters() if rs is None else rs
@@ -917,7 +930,14 @@ class App:
                 self.box[1] += 1
             return None
         if self.mode == "search":
-            if ch in (27, 10, 13):
+            if ch == 27:
+                # Esc used to leave the typed text in place, so the list
+                # stayed empty and the only way out was to press Esc again
+                # without knowing that. Esc cancels; Enter keeps.
+                self.filter = ""
+                self.rec_sel = 0
+                self.mode = "browse"
+            elif ch in (10, 13):
                 self.mode = "browse"
             elif ch in (curses.KEY_BACKSPACE, 127, 8):
                 self.filter = self.filter[:-1]
@@ -1526,9 +1546,12 @@ class App:
         except Exception:
             dd, pp = 0, 0
         if cur.get("_nrg") and dd:
-            viz = art.pulse_rows(cur["_nrg"], pp, dd, width - 2,
-                                 height=max(2, vh // 2))
+            viz = art.wave_rows(cur["_nrg"], pp, dd, width - 2,
+                                height=max(1, (vh + 1) // 2))
         if not viz:
+            # No loudness curve yet (it is measured in the background, and a
+            # stream may never get one), so keep the old moving bars until it
+            # arrives rather than showing a dead panel.
             viz = [art.bars(width - 2, t + i * 0.15, lively)
                    for i in range(max(1, vh))]
         out += [" " + v for v in viz[:vh]]
@@ -1608,7 +1631,10 @@ class App:
         scope = f"Top {top_n}" if not self.show_all else f"all {len(self.reciters)}"
         try:
             left_h = (f"Reciters - {scope} (C toggles)"
-                      + (f" - find: {self.filter}" if self.filter else ""))[:hw - 2]
+                      + (f" - find: {self.filter}" if self.filter else "")
+                  + (" - all reciters" if (self.filter and
+                                           getattr(self, "_searched_all", False))
+                     else ""))[:hw - 2]
             stdscr.addstr(2, 1, left_h, self.C("accent"))
             right_h = (f"{r['name'] if r else '-'}"
                        + (f" - {m['name']}" if m and m.get("name") else "")
@@ -1644,7 +1670,12 @@ class App:
                 pass
 
     def _shelf(self, stdscr, h, w):
+        from . import titles as titles_mod
         from . import ytpl
+        try:
+            known = [x["name"] for x in (self.store.load_reciters() or [])]
+        except Exception:
+            known = []
         try:
             rows = ytpl.shelf_status(self.store, self.cfg.get("download_dir", "~/Tilawah"))
         except Exception:
@@ -1653,15 +1684,19 @@ class App:
         saved, mb = 0, 0.0
         labels = []
         for r in rows:
+            # Raw YouTube titles made the shelf unreadable: the same reciter
+            # under four spellings, clickbait, hashtags, and the surah buried
+            # mid-sentence. Show what the recitation actually is.
+            name = titles_mod.pretty(r["title"], known, max(20, w - 10))
             if r["present"]:
                 saved += 1
                 try:
                     mb += os.path.getsize(r["filepath"]) / 1e6
                 except OSError:
                     pass
-                labels.append("[x] " + r["title"])
+                labels.append("\u25cf " + name)
             else:
-                labels.append("[ ] " + r["title"] + "  -  Enter fetches")
+                labels.append("\u00b7 " + name + "   Enter fetches")
         if not rows:
             labels = ["Shelf unavailable - check storage permissions."]
         self._list(stdscr, h, w,

@@ -1,19 +1,22 @@
-tilawah (1.9.1-1) unstable; urgency=medium
+tilawah (1.9.2-1) unstable; urgency=medium
 
-  * The player fills the terminal. It was a fixed 56x13 box pinned near the
-    top left, so on any ordinary terminal it sat in a corner with the rest of
-    the screen empty.
-  * Now Playing names the surah in Arabic, says what plays next, says whether
-    the file is on disk or streaming, and shows shuffle and repeat whether
-    they are on or off — they only appeared once already on, so there was no
-    way to discover them.
-  * The loudness meter can reach its top row. Thresholds were (height - r) /
-    height, so row 0 needed a normalised value of 1.0 and never lit; at the
-    two-row size that blinded half the meter and left only dots.
-  * The surah list marks what is already saved, so a download no longer has
-    to be guessed at.
-  * The progress bar is a rule with the position on it rather than [###---],
-    and the clock sits either side of it instead of inside a status string.
+  * The meter drew the whole recitation instead of a scrolling window. It
+    showed `duration * 0.06` seconds of history past a fixed edge, so for a
+    nine minute track that was thirty-two seconds, and at the start nearly
+    all of that window lay before the beginning of the audio and sampled as
+    silence. The panel was therefore empty for the first half minute and then
+    grew a lump. It is now a waveform of the entire surah, solid where you
+    have listened and an outline ahead.
+  * The shelf shows what the recitation is rather than what the uploader
+    typed: "056 Al-Waqi'ah - Yasser Al-Dosari" in place of "Soothing
+    recitation of Surah Waqiah by Yasser al Dosari, MUST WATCH!!!". Where the
+    surah or the reciter cannot be established the title is cleaned and left
+    alone, and an uncertain reciter is omitted rather than guessed.
+  * Searching reciters reaches the whole catalogue. It only looked at the
+    curated twenty, so a search for any of the other two hundred came back
+    empty with no sign that they existed.
+  * Esc cancels a search. It used to leave the typed text behind, so the list
+    stayed empty and nothing said why.
 
- -- Abubakr Al-Kokandiy <95185881+alkokandiy@users.noreply.github.com>  Tue, 22 Dec 2026 21:57:15 +0500
+ -- Abubakr Al-Kokandiy <95185881+alkokandiy@users.noreply.github.com>  Tue, 22 Dec 2026 22:17:23 +0500
 

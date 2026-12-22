@@ -358,3 +358,58 @@ def pulse_rows(curve, pos, dur, width, height=4):
     mirror = [row.replace(BARS[7], BARS[2]).replace(BARS[3], BARS[0])
               for row in reversed(rows)]
     return rows + mirror
+
+
+def wave_rows(curve, pos, dur, width, height=3):
+    """The whole recitation as a waveform, with what you have heard filled in.
+
+    pulse_rows scrolled a window of `dur * 0.06` seconds past a fixed edge, so
+    for a nine minute track it showed thirty-two seconds — and at the start
+    almost all of that window lies before the beginning of the audio, which
+    samples as silence. The meter was therefore empty for the first half
+    minute and then grew a lump, which is not an animation, it is a bug with
+    good timing.
+
+    Drawing the whole track instead means the shape is there from the first
+    frame, it says something true (where the long quiet passages are), and it
+    moves because the playhead moves. Behind the playhead the wave is solid;
+    ahead of it, only its outline.
+    """
+    from . import nrg as _nrg
+    if not curve or not dur or dur <= 0 or width < 4:
+        return []
+    height = max(1, height)
+    vals = [_nrg.at(curve, dur * i / max(1, width - 1), dur)
+            for i in range(width)]
+    # A recitation is mostly quiet with peaks at the ends of ayat. Scaled to
+    # the loudest moment it reads as a flat line, so scale to a high quantile
+    # and let the peaks clip.
+    ref = sorted(vals)[int(len(vals) * 0.92)] or 1.0
+    vals = [min(1.0, v / ref) for v in vals]
+    head = int(round((width - 1) * min(1.0, max(0.0, pos / dur))))
+
+    rows = []
+    for r in range(height):
+        floor = height - 1 - r
+        line = []
+        for x, v in enumerate(vals):
+            filled = v * height - floor
+            played = x <= head
+            if filled >= 1.0:
+                line.append(BARS[7] if played else "\u2502")
+            elif filled > 0.08:
+                step = max(0, min(6, int(filled * 8) - 1))
+                line.append(BARS[step] if played else "\u00b7")
+            else:
+                line.append(" ")
+        rows.append("".join(line))
+
+    # The reflection makes it read as a waveform rather than a bar chart, and
+    # it is drawn lighter so the eye settles on the top half.
+    mirror = []
+    for row in reversed(rows):
+        mirror.append("".join(
+            "\u2584" if c == BARS[7] else
+            ("\u2581" if c in BARS else ("\u00b7" if c == "\u2502" else c))
+            for c in row))
+    return rows + mirror
