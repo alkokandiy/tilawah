@@ -1475,3 +1475,131 @@ class SearchTest(unittest.TestCase):
         app._key(27)
         self.assertEqual(app.filter, "")
         self.assertEqual(app.mode, "browse")
+
+
+class AdvertisedKeysTest(unittest.TestCase):
+    """Every key the footer names must actually do something.
+
+    The Reciters footer read "move: arrows/hjkl/WASD" while A cycled the
+    animation and D opened the save dialog, so two of those four letters did
+    the opposite of moving and two did nothing at all.
+    """
+
+    class _Stub:
+        def __init__(self, h, w):
+            self.h, self.w = h, w
+
+        def getmaxyx(self):
+            return (self.h, self.w)
+
+        def addstr(self, *a):
+            pass
+
+        def erase(self):
+            pass
+
+        def refresh(self):
+            pass
+
+    def _app(self, panel, col=0):
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        p = Player(store=None, backend=DummyBackend())
+        p.set_queue([{"reciter": "R", "moshaf": "M", "surah": n, "url": f"u{n}",
+                      "duration": 500} for n in (1, 2, 3)])
+        p.play()
+        p.index = 1
+        p.seek(+60)
+        recs = [{"id": i, "name": f"Reciter {i}",
+                 "moshaf": [{"name": "Hafs", "server": "s",
+                             "surah_list": "1,2,3"}]} for i in range(1, 9)]
+        app = App(store, dict(config.DEFAULTS), p, recs, d, refresh=False)
+        app.panel = panel
+        app.rec_sel, app.sur_sel, app.about_sel = 3, 5, 3
+        app.col = col
+        app.shelf_sel = 1
+        app._shelf_cache = [
+            {"present": True, "title": f"Surah Al-Kahf {i}",
+             "filepath": f"/x/{i}.mp3", "url": f"https://y/{i}"}
+            for i in range(4)]
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        return app
+
+    @staticmethod
+    def _state(a):
+        try:
+            pos = round(a.player.backend.pos(), 2)
+        except Exception:
+            pos = None
+        return (a.panel, a.mode, a.show_help, a.filter, a.rec_sel, a.sur_sel,
+                a.shelf_sel, a.about_sel, a.col, a.list_view, a.player.index,
+                a.player.volume, a.player.paused, a.player.playing,
+                a.player.muted, a.player.shuffle, a.player.repeat, a.msg,
+                a.show_all, tuple(a.box), pos, a.anim)
+
+    NAMED = {
+        "Space": ord(" "), "Enter": 10, "n": ord("n"), "/": ord("/"),
+        "?": ord("?"), "Y": ord("Y"), "D": ord("D"), "Tab": 9,
+        "j": ord("j"), "k": ord("k"), "h": ord("h"), "l": ord("l"),
+        "w": ord("w"), "a": ord("a"), "s": ord("s"), "d": ord("d"),
+    }
+
+    def test_every_key_named_in_the_footer_acts(self):
+        from tilawah.tui import HINTS
+        import re as _re
+        dead = []
+        for panel, hint in HINTS.items():
+            names = set()
+            for token in _re.split(r"\s*-\s*", hint):
+                word = token.strip().split()[0] if token.strip() else ""
+                if word in self.NAMED:
+                    names.add(word)
+                for letters in _re.findall(r"\b([a-z]{4})\b", token):
+                    if letters in ("hjkl", "wasd"):
+                        names.update(letters)
+            for name in sorted(names):
+                # Try from either column: a key that moves left is inert when
+                # the cursor is already at the left, and that is not a bug.
+                acted = False
+                for col in (0, 1):
+                    app = self._app(panel, col)
+                    before = self._state(app)
+                    app._key(self.NAMED[name])
+                    if self._state(app) != before:
+                        acted = True
+                        break
+                if not acted:
+                    dead.append(f"panel {panel}: {name}")
+        self.assertEqual(dead, [], f"advertised but inert: {dead}")
+
+    def test_uppercase_wasd_is_not_claimed(self):
+        from tilawah.tui import HINTS
+        self.assertNotIn("WASD", HINTS[1],
+                         "A cycles the animation and D saves; they never moved")
+
+
+class ShelfQueueTest(unittest.TestCase):
+    def test_playing_from_the_shelf_queues_the_shelf(self):
+        # Enter queued the single track under the cursor, so n and p had
+        # nowhere to go and Now Playing always read "end of the list".
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        p = Player(store=None, backend=DummyBackend())
+        app = App(store, dict(config.DEFAULTS), p, [], d, refresh=False)
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        app.panel = 2
+        app._shelf_cache = [
+            {"present": True, "title": f"Surah Al-Kahf part {i}",
+             "filepath": f"/x/{i}.mp3", "url": f"https://y/{i}"}
+            for i in range(4)]
+        app.shelf_sel = 1
+        app._key(10)
+        self.assertEqual(len(p.queue), 4, "the whole shelf should be queued")
+        self.assertEqual(p.index, 1, "and it should start where the cursor was")
+        self.assertIsNotNone(p.peek_next(), "so next has somewhere to go")

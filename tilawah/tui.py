@@ -65,8 +65,8 @@ KEYMAP_DOC = [
 
 HINTS = {
     0: "Space play - n next - L/R seek - U/D vol - 1-4 panels - ? keys",
-    1: "1-4 panels - move: arrows/hjkl/WASD - Enter play - / find - D save - ? keys",
-    2: "Enter play - Y fetch tracks - D save - 1-4 panels - ? keys",
+    1: "move: arrows/hjkl/wasd - Enter play - / find - D save - 1-4 panels - ? keys",
+    2: "Enter plays the shelf from here - n next - Y fetch - 1-4 panels - ? keys",
     3: "j/k scroll - 1-4 panels - ? keys",
 }
 
@@ -1279,14 +1279,30 @@ class App:
         elif self.panel == 2 and getattr(self, "_shelf_cache", None):
             e = self._shelf_cache[min(self.shelf_sel, len(self._shelf_cache) - 1)]
             if e["present"]:
-                self.player.set_queue([{"reciter": "My Shelf", "moshaf": "",
-                                        "title": e["title"], "filepath": e["filepath"],
-                                        "url": e["url"], "_via": "saved file",
-                                        "_file": os.path.basename(e["filepath"])}], 0)
-                err = self.player.play_index(0)
+                # The shelf used to queue the one track you pressed Enter on,
+                # so n and p had nowhere to go and Now Playing always said
+                # "end of the list" -- next worked from Reciters and looked
+                # broken here. Queue the whole saved shelf and start at the
+                # selection, the same as a reciter's surahs.
+                from . import titles as titles_mod
+                try:
+                    known = [x["name"] for x in (self.store.load_reciters() or [])]
+                except Exception:
+                    known = []
+                saved = [r for r in self._shelf_cache if r["present"]]
+                start = next((i for i, r in enumerate(saved)
+                              if r["url"] == e["url"]), 0)
+                self.player.set_queue(
+                    [{"reciter": "My Shelf", "moshaf": "",
+                      "title": titles_mod.pretty(r["title"], known),
+                      "filepath": r["filepath"], "url": r["url"],
+                      "_via": "saved file",
+                      "_file": os.path.basename(r["filepath"])}
+                     for r in saved], start)
+                err = self.player.play_index(start)
                 if err == "held":
                     return None
-                self.say(err or f"playing {e['title']}")
+                self.say(err or f"playing {titles_mod.pretty(e['title'], known)}")
             else:
                 self._fetch_shelf_one(e)
             return None
