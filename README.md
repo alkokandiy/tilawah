@@ -26,8 +26,25 @@ curl -sSL https://alkokandiy.github.io/tilawah/install.sh | sh
 ### macOS (Homebrew)
 
 ```bash
+brew install alkokandiy/tap/tilawah
+```
+
+That pulls in `mpv`, `yt-dlp` and `ffmpeg` as recommended dependencies, so
+playback, the YouTube shelf and `shrink-shelf` all work out of the box.
+
+
+<details>
+<summary>Fallback: install straight from git (unreleased <code>main</code>, or if the tap is down)</summary>
+
+```bash
 bash <(curl -sSL https://raw.githubusercontent.com/alkokandiy/tilawah/main/scripts/setup-macos.sh)
 ```
+
+The script brews the audio dependencies and installs Tilawah with `pipx`.
+It uses `pipx` rather than `pip3 install --user` because Homebrew's Python is
+PEP 668 "externally managed" and refuses plain `pip` installs with
+`error: externally-managed-environment`.
+</details>
 
 ### Fedora / RHEL
 
@@ -50,15 +67,30 @@ irm https://raw.githubusercontent.com/alkokandiy/tilawah/main/scripts/setup-wind
 ### From source (any OS)
 
 ```bash
-pip install git+https://github.com/alkokandiy/tilawah.git
+pipx install git+https://github.com/alkokandiy/tilawah.git
 ```
+
+`pipx`, not `pip`: Arch, Fedora 39+ and Homebrew all mark their system Python
+PEP 668 "externally managed", where `pip install` refuses to write anything and
+exits with `error: externally-managed-environment`. `pipx` gives Tilawah its
+own virtualenv and links the `tilawah` command onto your PATH. Inside a
+virtualenv you have activated yourself, plain `pip install` is fine.
 
 ### Manual .deb download
 
 ```bash
-bash scripts/download.sh          # downloads to /tmp/
+bash scripts/download.sh              # saves into the current directory
 sudo apt install ./tilawah_*_all.deb
+sudo apt install mpv yt-dlp ffmpeg    # playback + YouTube shelf
 ```
+
+`download.sh` prints the exact `sudo apt install` line for the file it just
+saved, with an absolute path, so you can paste it from any directory. Pass a
+destination to download somewhere else: `bash scripts/download.sh ~/Desktop`.
+
+The package is `Architecture: all` — one file installs on amd64, arm64, armhf,
+i386 and riscv64 alike, since Tilawah is pure Python with no compiled
+extensions.
 
 Missing anything? `tilawah doctor` names it and prints the exact fix.
 
@@ -109,14 +141,57 @@ instant streaming instead.
 ## For maintainers
 
 ```bash
-make test          # 19-test stdlib suite (no pytest needed)
+make test          # stdlib unittest suite (no pytest needed)
 sh packaging/build-deb.sh       # tilawah_X.Y.Z-1_all.deb, no root, no debhelper
 sh packaging/publish-apt.sh     # apt-repo/ ready to upload to any static host
 ```
 
-Tag `v1.0.0` → GitHub Actions runs tests, builds sdist/wheel + .deb, and
-attaches everything to the release (see `.github/workflows/release.yml`).
+Every push to `main` and every pull request runs the whole pipeline except the
+publishing steps, so a tag is never the first time packaging runs. Pushing a
+tag `vX.Y.Z` then runs the tests, builds the sdist/wheel and the `.deb`,
+installs that `.deb` and runs the installed binary, attaches everything to the
+release, and publishes the APT repository to GitHub Pages — indexing the exact
+`.deb` it just tested, downloaded back from the release rather than rebuilt.
+The last step curls the published `Packages` file and fails if the version did
+not move, because a green pipeline with a stale server is the failure mode this
+project has actually hit (see LESSONS.md, section G).
+
+The version comes from `tilawah/__init__.py` and nowhere else: `packaging/control`
+carries a `Version: 0-1` placeholder that `packaging/build-deb.sh` patches and
+then *asserts*, and the man page's `.TH` line is stamped the same way.
+
 For a *signed* APT repo: `TILAWAH_GPG_KEY=ABCDEF12 sh packaging/publish-apt.sh`.
+
+### Publishing the Homebrew tap
+
+`Formula/tilawah.rb` in this repository is the source of truth for the
+formula. It is served from https://github.com/alkokandiy/homebrew-tap, which
+is what `brew install alkokandiy/tap/tilawah` resolves to (the `homebrew-`
+prefix is what lets Homebrew shorten the name to `alkokandiy/tap`).
+
+To ship a new version:
+
+1. The tap repository already exists. Copy the updated formula into its
+   `Formula/` directory and push.
+2. The `sha256` in `Formula/tilawah.rb` is already the real checksum for
+   v1.8.7, computed on 2026-12-22 and verified against two separate
+   downloads. After any future release, recompute it:
+   ```bash
+   curl -fsSL https://github.com/alkokandiy/tilawah/archive/refs/tags/vX.Y.Z.tar.gz \
+     | shasum -a 256
+   ```
+3. Copy the formula into the tap at `Formula/tilawah.rb` and push it.
+4. Check it before announcing it:
+   ```bash
+   brew tap alkokandiy/tap
+   brew audit --strict --online alkokandiy/tap/tilawah
+   brew install --build-from-source alkokandiy/tap/tilawah
+   brew test alkokandiy/tap/tilawah
+   ```
+
+Until step 1 is done, `brew install alkokandiy/tap/tilawah` fails with
+"Invalid tap name" and macOS users need the fallback script above. On each
+release, bump `url` and `sha256` in the tap's copy of the formula.
 
 ## Honest limitations (v1)
 

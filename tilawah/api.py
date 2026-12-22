@@ -112,6 +112,14 @@ CURATED_TOP20 = [
     "Ali Alhuthaifi",
     "Shaik Abu Bakr Al Shatri",
     "Mohammed Al-Lohaidan",  # = Muhammad Al-Luhaidan (API transliteration)
+    # Added 2026-12-22 to make the list the twenty it always said it was. Each
+    # name is the exact API spelling and each has all 114 surahs, checked
+    # against the cached catalogue before being added.
+    "Mahmoud Khalil Al-Hussary",   # the classic muallim recitation
+    "Mohammed Ayyub",              # imam of the Prophet's Mosque
+    "Hani Arrifai",
+    "Khalifa Altunaiji",
+    "Khaled Al-Qahtani",
 ]
 
 

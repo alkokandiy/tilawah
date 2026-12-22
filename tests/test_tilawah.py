@@ -956,3 +956,300 @@ class ArtKuficTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TruncatedDownloadTest(unittest.TestCase):
+    """A download that stops early must never look like a finished one.
+
+    Before this, fetch() wrote straight to the final name and already_cached()
+    trusted any file over 32 KB. One cancelled surah left a truncated mp3 that
+    the player happily played, the downloader refused to re-fetch, and the UI
+    told the user to press D to repair — which refused in turn. Nothing but
+    deleting the file by hand could break that loop.
+    """
+
+    def _resp(self, payload, total=None, status=200):
+        chunks = [payload, b""]
+
+        class Resp:
+            headers = {"Content-Length": str(total if total is not None else len(payload))}
+
+            def __init__(self):
+                self.status = status
+
+            def read(self, _n):
+                return chunks.pop(0)
+
+            def close(self):
+                pass
+
+        return Resp()
+
+    def test_short_read_is_not_promoted_to_the_final_name(self):
+        import tempfile
+        import urllib.request
+        from pathlib import Path
+        from unittest import mock
+        from tilawah import downloader
+
+        dest = Path(tempfile.mkdtemp()) / "001.mp3"
+        body = b"\xff\xfb" + b"x" * (64 * 1024)   # well over MIN_VALID
+        # the server promises far more than it delivers
+        resp = self._resp(body, total=len(body) * 4)
+        with mock.patch.object(urllib.request, "urlopen", return_value=resp):
+            with self.assertRaises(downloader.DownloadError):
+                downloader.fetch("https://x/001.mp3", dest)
+
+        self.assertFalse(dest.exists(), "a short read must not take the final name")
+        self.assertFalse(downloader.already_cached(dest))
+        part = dest.with_name(dest.name + ".part")
+        self.assertTrue(part.exists(), "the partial should survive for the next resume")
+
+    def test_a_complete_download_is_renamed_into_place(self):
+        import tempfile
+        import urllib.request
+        from pathlib import Path
+        from unittest import mock
+        from tilawah import downloader
+
+        dest = Path(tempfile.mkdtemp()) / "001.mp3"
+        body = b"\xff\xfb" + b"x" * (64 * 1024)
+        with mock.patch.object(urllib.request, "urlopen", return_value=self._resp(body)):
+            out = downloader.fetch("https://x/001.mp3", dest)
+
+        self.assertEqual(Path(out), dest)
+        self.assertTrue(dest.exists())
+        self.assertEqual(dest.stat().st_size, len(body))
+        self.assertFalse(dest.with_name(dest.name + ".part").exists(),
+                         "the .part file should be gone once it is renamed")
+        self.assertTrue(downloader.already_cached(dest))
+
+    def test_force_repairs_a_file_left_truncated_by_an_older_version(self):
+        import tempfile
+        import urllib.request
+        from pathlib import Path
+        from unittest import mock
+        from tilawah import downloader
+
+        dest = Path(tempfile.mkdtemp()) / "001.mp3"
+        dest.write_bytes(b"x" * (40 * 1024))      # the poisoned file, final name
+        self.assertTrue(downloader.already_cached(dest))
+
+        body = b"\xff\xfb" + b"y" * (80 * 1024)
+        with mock.patch.object(urllib.request, "urlopen", return_value=self._resp(body)):
+            downloader.fetch("https://x/001.mp3", dest, force=True)
+
+        self.assertEqual(dest.stat().st_size, len(body), "force must replace it")
+
+
+class ResumePositionTest(unittest.TestCase):
+    """stop() must read the position before stopping the thing that holds it.
+
+    It called backend.stop() first, so pos() returned 0 and every track the
+    user quit out of was stored at 0. Seven of the nine rows in the author's
+    own database were 0.0 because of this.
+    """
+
+    def test_stop_saves_the_position_it_was_at(self):
+        from tilawah import player as P
+
+        saved = {}
+
+        class Backend:
+            def __init__(self):
+                self.position = 93.5
+                self.stopped = False
+
+            def stop(self):
+                self.stopped = True
+                self.position = 0.0   # what a real backend does
+
+            def pos(self):
+                return self.position
+
+            def dur(self):
+                return 300.0
+
+        p = P.Player.__new__(P.Player)          # no device, no threads
+        p.backend = Backend()
+        p.playing = True
+        p.paused = False
+        p.sleep_until = None
+        p._save_pos = lambda: saved.update(at=p.backend.pos())
+
+        p.stop()
+
+        self.assertTrue(p.backend.stopped)
+        self.assertEqual(saved.get("at"), 93.5,
+                         "the position must be read before the backend is stopped")
+
+
+class AdvertisedControlsTest(unittest.TestCase):
+    """The keys the footer and help promise must be the keys that work."""
+
+    def _app(self, reciters=()):
+        # Deliberately not a subclass of ControlTest: inheriting it would
+        # re-run every one of its tests under this name as well.
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        p = Player(store=None, backend=DummyBackend())
+        p.volume = 80
+        app = App(store, dict(config.DEFAULTS), p, list(reciters), d, refresh=False)
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        app._store_dir = d
+        return app
+
+    def _reciters(self):
+        return [{"name": "R one", "moshaf": [{"name": "Hafs", "server": "https://x/",
+                                              "surah_list": ",".join(str(i) for i in range(1, 11))}]},
+                {"name": "R two", "moshaf": [{"name": "Hafs", "server": "https://y/",
+                                              "surah_list": "1,2,3"}]}]
+
+    def test_wasd_moves_in_the_reciters_panel(self):
+        # w, a and d were each bound to narration / save-reciter / save-surah
+        # before they could act as movement, so a WASD user could not cross
+        # from the reciter column into the surah column at all.
+        app = self._app(self._reciters())
+        app.panel = 1
+        app.list_view = "reciters"
+        app.col = 0
+
+        app._key(ord("s"))
+        self.assertEqual(app.rec_sel, 1, "s should move down the reciter list")
+        app._key(ord("w"))
+        self.assertEqual(app.rec_sel, 0, "w should move back up")
+        app._key(ord("d"))
+        self.assertEqual(app.col, 1, "d should cross into the surah column")
+        app._key(ord("a"))
+        self.assertEqual(app.col, 0, "a should cross back")
+
+    def test_cursor_stops_at_the_end_of_the_list(self):
+        app = self._app(self._reciters())
+        app.panel = 1
+        app.list_view = "reciters"
+        app.col = 0
+        for _ in range(50):
+            app._key(ord("j"))
+        self.assertEqual(app.rec_sel, len(app.visible_reciters()) - 1,
+                         "holding j must not walk the cursor past the last row")
+        for _ in range(50):
+            app._key(ord("k"))
+        self.assertEqual(app.rec_sel, 0)
+
+    def test_help_can_reach_the_quit_key_on_a_small_terminal(self):
+        from tilawah.tui import KEYMAP_DOC
+
+        class Stub:
+            def __init__(self, h, w):
+                self.h, self.w, self.seen = h, w, []
+
+            def getmaxyx(self):
+                return (self.h, self.w)
+
+            def addstr(self, y, x, s, *a):
+                assert 0 <= y < self.h and 0 <= x < self.w
+                self.seen.append(s)
+
+            def erase(self):
+                pass
+
+            def refresh(self):
+                pass
+
+        app = self._app()
+        app.show_help = True
+        screen = Stub(24, 80)          # the terminal everyone actually has
+        app._paint(screen)
+        first = "\n".join(screen.seen)
+        self.assertNotIn("quit", first, "precondition: q is below the fold at 24 rows")
+
+        for _ in range(len(KEYMAP_DOC)):
+            app._key(ord("j"))
+        screen.seen.clear()
+        app._paint(screen)
+        self.assertIn("quit", "\n".join(screen.seen),
+                      "scrolling the help must reveal the quit key")
+
+    def test_help_lists_only_keys_that_exist(self):
+        from tilawah.tui import KEYMAP_DOC
+        listed = {k for k, _ in KEYMAP_DOC}
+        for gone in ("w", "a", "d"):
+            self.assertNotIn(gone, listed,
+                             f"{gone} is movement now, not a command")
+        self.assertIn("N", listed, "narration moved to N and must be documented")
+
+
+class StatedCountsTest(unittest.TestCase):
+    """Every number the program states about itself must be the real one."""
+
+    def test_the_curated_list_really_holds_twenty(self):
+        self.assertEqual(len(api.CURATED_TOP20), 20,
+                         "it is called Top 20 in four places")
+
+    def test_curated_names_are_unique(self):
+        self.assertEqual(len(set(api.CURATED_TOP20)), len(api.CURATED_TOP20))
+
+    def test_no_frozen_catalogue_size_in_the_interface(self):
+        from tilawah import tui, cli
+        for mod in (tui, cli):
+            src = open(mod.__file__, encoding="utf-8").read()
+            # the comment in api.py may cite it; user-facing strings may not
+            self.assertNotIn("242", src,
+                             f"{mod.__name__} states a catalogue size that the "
+                             "API decides, not the code")
+
+
+class SmallTerminalTest(unittest.TestCase):
+    """Below 20x15 the panels drew past the bottom of the screen.
+
+    Nothing crashed, because every addstr is wrapped in except curses.error,
+    so the content silently vanished and the player looked broken instead.
+    """
+
+    class _Stub:
+        def __init__(self, h, w):
+            self.h, self.w, self.seen = h, w, []
+
+        def getmaxyx(self):
+            return (self.h, self.w)
+
+        def addstr(self, y, x, s, *a):
+            assert 0 <= y < self.h and 0 <= x < self.w, f"({y},{x}) at {self.h}x{self.w}"
+            self.seen.append(s)
+
+        def erase(self):
+            pass
+
+        def refresh(self):
+            pass
+
+    def _app(self):
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        p = Player(store=None, backend=DummyBackend())
+        app = App(store, dict(config.DEFAULTS), p, [], d, refresh=False)
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        return app
+
+    def test_nothing_is_drawn_off_screen_at_any_size(self):
+        app = self._app()
+        for h, w in [(3, 10), (6, 20), (10, 40), (14, 80), (15, 20),
+                     (24, 80), (50, 200)]:
+            for panel in range(4):
+                app.panel = panel
+                app._paint(self._Stub(h, w))   # asserts inside addstr
+
+    def test_a_too_small_terminal_says_so(self):
+        app = self._app()
+        screen = self._Stub(10, 40)
+        app._paint(screen)
+        text = " ".join(screen.seen)
+        self.assertIn("too small", text)
+        self.assertIn("20x15", text, "it should say what size it needs")
+        self.assertIn("40x10", text, "and what size it has")

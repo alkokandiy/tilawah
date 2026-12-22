@@ -1,10 +1,11 @@
 Source: tilawah
 Section: sound
 Priority: optional
-Maintainer: Tilawah <tilawah@example.invalid>
+Maintainer: Abubakr Al-Kokandiy <95185881+alkokandiy@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13), python3, python3-setuptools, pybuild-plugin-pyproject
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
+Homepage: https://github.com/alkokandiy/tilawah
 
 Package: tilawah
 Architecture: all

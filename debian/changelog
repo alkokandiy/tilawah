@@ -1,184 +1,31 @@
-tilawah (1.8.7-1) unstable; urgency=medium
+tilawah (1.9.0-1) unstable; urgency=medium
+
+  * Downloads go to <name>.mp3.part and are renamed into place only when
+    complete. A cancelled or dropped transfer over 32 KB used to sit at the
+    final name forever: the player played the truncated file, the downloader
+    refused to re-fetch it, and the only cure was deleting it by hand.
+  * stop() saves the playback position before stopping the backend that holds
+    it, instead of after. Resume was recording 0 for every track quit out of.
+  * Fetch-before-play now reports where the file landed, so the track plays
+    from disk rather than streaming the copy it just downloaded.
+  * The curated reciter list holds the twenty it always claimed, adding
+    Mahmoud Khalil Al-Hussary, Mohammed Ayyub, Hani Arrifai, Khalifa
+    Altunaiji and Khaled Al-Qahtani.
+  * The catalogue size and the shelf size are counted rather than asserted.
+  * w, a and d move the cursor. They were bound to narration, save-reciter
+    and save-surah, so WASD could not cross between columns; saving lives in
+    the D save centre, which already offered all of it. Narration is now N.
+  * The key list scrolls, so q is reachable on an 80x24 terminal.
+  * List cursors stop at the end of their list.
+  * Below 20x15 the interface says the terminal is too small instead of
+    drawing off-screen and appearing to be broken.
+  * Arabic surah names are shown beside the transliteration where they fit.
+  * The one-line installer passes -y, so it installs rather than aborting on
+    a confirmation prompt it cannot answer.
+  * Arch, Fedora and macOS setup scripts use pipx: pip --user fails on
+    PEP 668 systems.
+  * A real Homebrew formula, served from alkokandiy/homebrew-tap.
+  * One package builder. The release artifact is indexed, not rebuilt.
+
+ -- Abubakr Al-Kokandiy <95185881+alkokandiy@users.noreply.github.com>  Tue, 22 Dec 2026 21:38:13 +0500
 
-  * Shelf fetch survives YouTube bot-checks (android player fallback, retries,
-    actionable errors); Queue panel removed (Now Playing/Reciters/Shelf/About).
-
- -- Tilawah <tilawah@example.invalid>  Thu, 17 Sep 2026 03:14:08 +0500
-
-tilawah (1.8.6-1) unstable; urgency=medium
-
-  * Announced auto-play, Space-during-fetch feedback, truthful source labels.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.8.5-1) unstable; urgency=medium
-
-  * Windows-proof no-terminal test, matrix fail-fast off.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.8.4-1) unstable; urgency=medium
-
-  * Reliability pass: download integrity, terminal/stdio/moshaf guards.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.8.3-1) unstable; urgency=medium
-
-  * About keeps two hadith (Bukhari, Ahmad), no Tirmidhi.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.8.2-1) unstable; urgency=medium
-
-  * Third hadith (Ahmad 8494 on listening), precise attributions.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.8.1-1) unstable; urgency=medium
-
-  * Fix teardown segfault (join workers), yt-dlp-less test skip.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.8.0-1) unstable; urgency=medium
-
-  * About tab (hadith, project, sources) + tilawah about.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.7.0-1) unstable; urgency=medium
-
-  * Shelf is a permanent 36-track catalog, Enter fetches+plays,
-    background backfill, local-first identity.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.6.1-1) unstable; urgency=medium
-
-  * Tests pass on Windows (stub curses constants, platform-aware paths).
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.6.0-1) unstable; urgency=medium
-
-  * Universal platform support (dep hints per OS, Windows/macOS paths),
-    two-line install, loud no-sound warning.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.5.1-1) unstable; urgency=medium
-
-  * Credit mp3quran.net on splash, splash waits for a keypress.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.5.0-1) unstable; urgency=medium
-
-  * Kufic splash in classic TUI, Rich frontend removed.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.4.1-1) unstable; urgency=medium
-
-  * CI-proof rich tests (skip guard + pip rich on runners).
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.4.0-1) unstable; urgency=medium
-
-  * Rich Islamic-aesthetic frontend (tilawah rich), Kufic splash,
-    dashboard, RTL-aware shelf, marquee queue.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.3.1-1) unstable; urgency=medium
-
-  * Fix silent no-op when starting new queue mid-playback,
-    early-death diagnostics, doctor audio + shelf checks.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.3.0-1) unstable; urgency=medium
-
-  * Paste-a-link audio fetch (CLI add-link, TUI u prompt) into shelf.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.2.0-1) unstable; urgency=medium
-
-  * Download-before-play overlay (%/ETA/cancel, auto-play on landing),
-    shelf ships via built-in playlist + one-key fetch, play_mode config.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.1.1-1) unstable; urgency=medium
-
-  * Fix exit segfault (join bg thread, no SQLite in test threads),
-    CI runs energy tests with ffmpeg.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.1.0-1) unstable; urgency=medium
-
-  * Pulse visualizer from real loudness curves, big ASCII splash,
-    double-line frames everywhere.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.8-1) unstable; urgency=medium
-
-  * CI: fix duplicated YAML key, self-validate workflow strictly.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.7-1) unstable; urgency=medium
-
-  * CI: single release run per tag, idempotent release creation.
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.6-1) unstable; urgency=medium
-
-  * CI: deploy job installs its own tools (unfrozen APT repo fix).
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.5-1) unstable; urgency=medium
-
-  * Version on splash/header, first-run fetch notice, catalog retry,
-    correct 1.0.4 version stamp (1.0.4 shipped stamped 1.0.3).
-
- -- Tilawah <tilawah@example.invalid>  Thu, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.4-1) unstable; urgency=medium
-
-  * Fixed controls (volume direction, WASD), numbered panels, save center
-    (surah/reciter/Juz 30/all), Hafs narration scoring.
-
- -- Tilawah <tilawah@example.invalid>  Wed, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.3-1) unstable; urgency=medium
-
-  * CI: auto-publish APT repo to GitHub Pages on release.
-
- -- Tilawah <tilawah@example.invalid>  Wed, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.2-1) unstable; urgency=medium
-
-  * CI: drop redundant artifact upload (last Node 20 warning).
-
- -- Tilawah <tilawah@example.invalid>  Wed, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.1-1) unstable; urgency=medium
-
-  * CI: Node 24-ready actions, gh-CLI releases, no Node 20 warnings.
-
- -- Tilawah <tilawah@example.invalid>  Wed, 10 Sep 2026 00:00:00 +0000
-
-tilawah (1.0.0-1) unstable; urgency=medium
-
-  * Initial release: TUI player, mp3quran streaming + offline downloads,
-    YouTube Top-40 shelf, sleep timer, themes.
-
- -- Tilawah <tilawah@example.invalid>  Wed, 09 Sep 2026 00:00:00 +0000

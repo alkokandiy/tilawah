@@ -566,8 +566,10 @@ class Player:
         return None
 
     def stop(self):
-        self.backend.stop()
+        # Save first: once the backend stops, pos() reports 0 and the resume
+        # position is lost. Every track quit out of was being stored at 0.
         self._save_pos()
+        self.backend.stop()
         self.playing = False
         self.paused = False
         self.sleep_until = None

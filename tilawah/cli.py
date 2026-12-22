@@ -392,7 +392,7 @@ def main(argv=None):
 
     r = sub.add_parser("reciters", help="list reciters (cached, works offline)")
     r.add_argument("--refresh", action="store_true")
-    r.add_argument("--all", action="store_true", help="show all 242 (default: Top 20)")
+    r.add_argument("--all", action="store_true", help="show the whole catalogue (default: the curated list)")
     r.add_argument("query", nargs="?")
     r.set_defaults(fn=cmd_reciters)
 

@@ -5,7 +5,7 @@ Footer always shows the keys that matter here; `?` shows everything.
 
   Space play/pause   n/p next/prev    0 restart        m mute   -/= volume
   L/R seek +/-10s (Now) - move lists elsewhere - U/D volume (Now) - move (lists)
-  Tab panels   Enter play   / find reciter   C all 242 reciters   w narration
+  Tab panels   Enter play   / find reciter   C whole catalogue   N narration
   z shuffle  e repeat  R elapsed/remaining  A animation
   f favorite  F favorites  H history (F/H again to go back)
   d save surah  a save reciter  x cancel saving  D refresh YouTube shelf
@@ -26,6 +26,8 @@ except ImportError:  # Windows without windows-curses: stub keeps the CLI,
         A_NORMAL = 0
         KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT = 259, 258, 260, 261
         KEY_BACKSPACE = 263
+        KEY_NPAGE, KEY_PPAGE = 338, 339   # __getattr__ would hand back a
+        # function for these, which compares equal to no keypress at all
 
         def __getattr__(self, _name):
             def _missing(*_a, **_k):
@@ -50,10 +52,9 @@ KEYMAP_DOC = [
     ("Tab", "next panel"), ("Enter", "play selected"),
     ("Esc", "back to Now Playing"),
     ("/", "find reciter"), ("C", "Top picks <-> all reciters"),
-    ("w", "switch narration"), ("z", "shuffle"), ("e", "repeat"),
+    ("N", "switch narration"), ("z", "shuffle"), ("e", "repeat"),
     ("R", "elapsed <-> remaining"), ("A", "animation style"),
     ("f", "favorite this track"), ("F / H", "favorites / history"),
-    ("d", "save this surah"), ("a", "save whole reciter"),
     ("D", "save center: surah/reciter/Juz 30/all"),
     ("Y", "fetch shelf tracks to this device"),
     ("u", "paste a link, fetch its audio to the shelf"),
@@ -64,7 +65,7 @@ KEYMAP_DOC = [
 
 HINTS = {
     0: "Space play - n next - L/R seek - U/D vol - 1-4 panels - ? keys",
-    1: "1-4 panels - move: arrows/hjkl/WASD - Enter play - / find - d save 1 - ? keys",
+    1: "1-4 panels - move: arrows/hjkl/WASD - Enter play - / find - D save - ? keys",
     2: "Enter play - Y fetch tracks - D save - 1-4 panels - ? keys",
     3: "j/k scroll - 1-4 panels - ? keys",
 }
@@ -113,6 +114,7 @@ class App:
         self.t0 = time.time()
         self.pairs = {}
         self.show_help = False
+        self.help_scroll = 0
         self.list_view = "reciters"  # reciters | favs | hist
         self.favs = []
         self.hist = []
@@ -126,6 +128,7 @@ class App:
         self._pending = None  # {"queue": True} - what to play when fetch lands
         self.shelf_job = None
         self._shelf_cache = []
+        self._about_rows = []
         self._fetch_thread = None
         self._backfill_thread = None
         self._bg_thread = None
@@ -228,6 +231,23 @@ class App:
         s = by_number(n)
         return s["translit"] if s else f"Surah {n}"
 
+    def surah_label(self, n, room):
+        """The surah's name, with the Arabic beside it when there is room.
+
+        The Arabic names sat in surahs.py from the beginning and never reached
+        the screen. curses does no bidi reshaping, so the terminal does what it
+        does with the glyphs; what this must not do is overflow the column, so
+        the Arabic is added only when it measurably fits.
+        """
+        s = by_number(n)
+        if not s:
+            return f"Surah {n}"
+        base = s["translit"]
+        ar = s.get("arabic") or ""
+        if ar and room >= len(base) + len(ar) + 3:
+            return f"{base}  {ar}"
+        return base
+
     # ---------------------------------------------------------- actions
     def say(self, text, secs=4):
         self.msg = text
@@ -312,7 +332,11 @@ class App:
                 job["bytes"] = d
                 job["total_bytes"] = total
 
-            downloader.download_surah(server, t["reciter"], t["surah"], dd, progress=cb)
+            dest = downloader.download_surah(
+                server, t["reciter"], t["surah"], dd, progress=cb)
+            # Hand the path back, or _poll_fetch leaves the track's filepath
+            # empty and the player streams the file that was just downloaded.
+            job["filepath"] = str(dest)
             job["ok"] = True
         except downloader.Cancelled:
             job["cancel"] = True
@@ -946,6 +970,17 @@ class App:
             return None
         if ch == ord("?"):
             self.show_help = not self.show_help
+            self.help_scroll = 0
+            return None
+        if self.show_help and ch in (ord("j"), ord("k"), curses.KEY_DOWN,
+                                     curses.KEY_UP, curses.KEY_NPAGE,
+                                     curses.KEY_PPAGE):
+            # While the key list is open these scroll it instead of moving the
+            # cursor underneath, which the user cannot see anyway.
+            step = 5 if ch in (curses.KEY_NPAGE, curses.KEY_PPAGE) else 1
+            down = ch in (ord("j"), curses.KEY_DOWN, curses.KEY_NPAGE)
+            self.help_scroll = max(0, getattr(self, "help_scroll", 0)
+                                   + (step if down else -step))
             return None
         if ch == ord("m"):
             self.say("muted" if self.player.toggle_mute() else f"volume {self.player.volume}")
@@ -1048,9 +1083,10 @@ class App:
         if ch == ord("C"):
             self.show_all = not self.show_all
             self.rec_sel = 0
-            self.say("all reciters" if self.show_all else "Top 20 reciters")
+            self.say("all reciters" if self.show_all else
+                     f"Top {len(api_mod.CURATED_TOP20)} reciters")
             return None
-        if ch == ord("w") and self.panel == 1:
+        if ch == ord("N") and self.panel == 1:
             r, m, idx = self.current_moshaf()
             if r and len(r.get("moshaf", [])) > 1:
                 self.moshaf_idx[r["name"]] = (idx + 1) % len(r["moshaf"])
@@ -1058,24 +1094,6 @@ class App:
                 self.say(r["moshaf"][self.moshaf_idx[r["name"]]].get("name", ""))
             else:
                 self.say("only one narration for this reciter")
-            return None
-        if ch == ord("d") and self.panel == 1 and self.list_view == "reciters":
-            r, m, _ = self.current_moshaf()
-            if r and m:
-                nums = self.surah_numbers()
-                s = nums[min(self.sur_sel, len(nums) - 1)]
-                self._dl_enqueue([(r["name"], m["server"], s)],
-                                 f"{r['name']} surah {s:03d}")
-            else:
-                self.say("this reciter has no audio")
-            return None
-        if ch == ord("a") and self.panel in (0, 1):
-            r, m, nums = self._dl_context()
-            if r and m:
-                self._dl_enqueue([(r["name"], m["server"], s) for s in nums],
-                                 f"whole {r['name']}")
-            else:
-                self.say("pick a reciter first (panel 2)")
             return None
         if ch == ord("x"):
             if self.fetch and self.fetch.get("running"):
@@ -1136,6 +1154,42 @@ class App:
             self.col = max(0, min(1, self.col + dx))
         return None
 
+    def _cursor_limit(self):
+        """How far down the current list the cursor may go.
+
+        Without this every cursor was max(0, sel + dy) with no upper bound, so
+        holding j walked the selection past the end: the > marker disappeared
+        and Enter acted on whatever was last highlighted. Returns None when
+        the length is not knowable, and the caller then leaves the cursor be.
+        """
+        try:
+            if self.panel == 1:
+                if self.list_view == "reciters":
+                    if self.col == 0:
+                        return len(self.visible_reciters())
+                    return len(self.surah_numbers())
+                if self.list_view == "favs":
+                    return len(self.favs)
+                if self.list_view == "hist":
+                    return len(self.hist)
+            elif self.panel == 2:
+                return len(self._shelf_cache)
+            elif self.panel == 3:
+                return len(getattr(self, "_about_rows", []))
+        except Exception:
+            return None
+        return None
+
+    def _step(self, sel, dy):
+        """Move a cursor by dy, clamped to both ends of its list."""
+        n = self._cursor_limit()
+        sel = sel + dy
+        if sel < 0:
+            return 0
+        if n is not None and n > 0 and sel > n - 1:
+            return n - 1
+        return sel
+
     def _move_v(self, dy):
         """Vertical (+1 = down, -1 = up): volume in Now/fullscreen, cursor in lists.
 
@@ -1148,16 +1202,16 @@ class App:
         elif self.panel == 1:
             if self.list_view == "reciters":
                 if self.col == 0:
-                    self.rec_sel = max(0, self.rec_sel + dy)
+                    self.rec_sel = self._step(self.rec_sel, dy)
                     self.sur_sel = 0
                 else:
-                    self.sur_sel = max(0, self.sur_sel + dy)
+                    self.sur_sel = self._step(self.sur_sel, dy)
             else:
-                self.sur_sel = max(0, self.sur_sel + dy)
+                self.sur_sel = self._step(self.sur_sel, dy)
         elif self.panel == 2:
-            self.shelf_sel = max(0, self.shelf_sel + dy)
+            self.shelf_sel = self._step(self.shelf_sel, dy)
         elif self.panel == 3:
-            self.about_sel = max(0, self.about_sel + dy)
+            self.about_sel = self._step(self.about_sel, dy)
         return None
 
     def _enter(self):
@@ -1191,9 +1245,27 @@ class App:
         return None
 
     # ---------------------------------------------------------- paint
+    MIN_H, MIN_W = 15, 20
+
     def _paint(self, stdscr, static_t=None):
         stdscr.erase()
         h, w = stdscr.getmaxyx()
+        if h < self.MIN_H or w < self.MIN_W:
+            # Below this the panels draw past the bottom of the screen. Every
+            # addstr is wrapped in except curses.error, so nothing crashed: the
+            # content simply vanished and the player looked broken. Say what is
+            # wrong instead, and keep q working.
+            for i, line in enumerate(("terminal too small",
+                                      f"need {self.MIN_W}x{self.MIN_H}",
+                                      f"have {w}x{h}",
+                                      "resize, or q to quit")):
+                if i < h:
+                    try:
+                        stdscr.addstr(i, 0, line[:max(0, w - 1)])
+                    except curses.error:
+                        pass
+            stdscr.refresh()
+            return
         self._poll_fetch()
         self._poll_shelf()
         t = static_t if static_t is not None else time.time() - self.t0
@@ -1342,11 +1414,12 @@ class App:
         return ""
 
     def _now_lines(self, width, t):
+        from . import ytpl   # deferred like everywhere else it is used
         cur = self.player.current()
         if not cur:
             return ["", "Nothing playing yet.",
                     "Tab -> Reciters, Enter on a surah.",
-                    "", "Your 40-track shelf lives under My Shelf."]
+                    "", f"Your {len(ytpl.SHELF_TRACKS)}-track shelf lives under My Shelf."]
         fav = self.store.is_favorite(cur.get("reciter", ""), cur.get("moshaf", ""),
                                      cur.get("surah") or 0) if cur.get("surah") else False
         desc = self.player.describe(cur)
@@ -1443,7 +1516,8 @@ class App:
                 n = nums[s_top + i]
                 sel = (s_top + i == self.sur_sel) and self.col == 1
                 mark = "> " if s_top + i == self.sur_sel else "  "
-                label = f"{mark}{n:03d} - {self.surah_name(n)}"
+                room = max(0, w - hw - 1 - len(mark) - 6)
+                label = f"{mark}{n:03d} - {self.surah_label(n, room)}"
                 stdscr.addstr(3 + i, hw, label[:w - hw - 1],
                               self.C("highlight") if sel else self.C("text"))
             except curses.error:
@@ -1477,6 +1551,7 @@ class App:
     def _about(self, stdscr, h, w):
         from . import about as _about_mod
         rows = [ln[:w - 2] for ln in _about_mod.lines(max(40, w - 4))]
+        self._about_rows = rows   # so the cursor knows where this list ends
         self._list(stdscr, h, w, "About Tilawah", rows, self.about_sel)
 
     def _list(self, stdscr, h, w, title, rows, sel):
@@ -1497,12 +1572,30 @@ class App:
                 pass
 
     def _help(self, stdscr, h, w):
+        """The key list, scrollable.
+
+        On an 80x24 terminal only 18 of these rows fit, and the ones that fell
+        off the bottom included q. A help screen that cannot tell you how to
+        quit is the one screen that must not truncate, so it scrolls with
+        j/k and says where you are.
+        """
         bw = min(w - 4, 52)
         bh = min(h - 4, len(KEYMAP_DOC) + 4)
+        rows_fit = max(1, bh - 3)                     # a line is kept for the footer
+        last = max(0, len(KEYMAP_DOC) - rows_fit)
+        self.help_scroll = max(0, min(getattr(self, "help_scroll", 0), last))
+        top = self.help_scroll
         y, x = max(1, (h - bh) // 2), max(0, (w - bw) // 2)
-        self._frame(stdscr, y, x, bw, bh, "Keys (?)")
-        for i, (k, v) in enumerate(KEYMAP_DOC[:bh - 2]):
+        more = last > 0
+        title = "Keys (?)"
+        if more:
+            title += f"  {top + 1}-{min(top + rows_fit, len(KEYMAP_DOC))}" \
+                     f" of {len(KEYMAP_DOC)}"
+        self._frame(stdscr, y, x, bw, bh, title)
+        for i, (k, v) in enumerate(KEYMAP_DOC[top:top + rows_fit]):
             self._frow(stdscr, y + 1 + i, x, bw, f" {k:22s} {v}")
+        foot = " j/k scroll - ? or Esc close" if more else " ? or Esc close"
+        self._frow(stdscr, y + bh - 2, x, bw, foot)
 
     def _download_box(self, stdscr, h, w):
         rows = [f"Save for offline - {self.dl_title}"]

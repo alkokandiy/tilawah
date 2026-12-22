@@ -49,9 +49,14 @@ echo ""
 echo "== 4/5 building + installing tilawah from this source =="
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 sh "$ROOT/packaging/build-deb.sh"
-DEB="$(ls -t "$ROOT"/tilawah_*_all.deb | head -n 1)"
+# Name the file from the version in the source tree rather than taking the
+# newest by mtime: `ls -t` picks whatever was touched last, which after a
+# `cp`/`touch`/restore can be an older .deb still lying in the project root.
+VER="$(python3 -c "import sys; sys.path.insert(0,'$ROOT'); import tilawah; print(tilawah.__version__)")"
+DEB="$ROOT/tilawah_${VER}-1_all.deb"
+[ -f "$DEB" ] || { echo "build-deb.sh produced no $DEB" >&2; exit 1; }
 echo "installing $DEB ..."
-sudo apt-get install -y "$DEB"
+DEBIAN_FRONTEND=noninteractive sudo -E apt-get install -y "$DEB"
 
 echo ""
 echo "== 5/5 verifying =="

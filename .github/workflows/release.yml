@@ -1,10 +1,15 @@
 name: release
 
 on:
+  # Tags publish. main and pull requests only prove the pipeline still works,
+  # so a tag push is never the first time the build and packaging steps run.
   push:
     tags: ["v*"]
+    branches: [main]
+  pull_request:
+    branches: [main]
 
-# One release run per tag: duplicate/overlapping runs cancel instead of
+# One release run per ref: duplicate/overlapping runs cancel instead of
 # racing each other on `gh release create` (second creator gets HTTP 422).
 concurrency:
   group: release-${{ github.ref }}
@@ -38,8 +43,14 @@ jobs:
     # the release needs contents:write.
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      deb: ${{ steps.deb.outputs.name }}
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+
       - name: Validate workflow YAML (strict, duplicate keys fail)
         run: |
           pip install -q pyyaml
@@ -59,26 +70,93 @@ jobs:
           yaml.load(open('.github/workflows/release.yml'), Loader=Strict)
           print('workflow YAML OK')
           EOF
+
+      - name: Read version from code
+        id: ver
+        run: |
+          CODE="$(python3 -c 'import tilawah; print(tilawah.__version__)')"
+          [ -n "$CODE" ] || { echo "tilawah.__version__ is empty"; exit 1; }
+          echo "version=$CODE" >> "$GITHUB_OUTPUT"
+          echo "code version: $CODE"
+
       - name: Version consistency (tag == code == changelog)
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           TAG="${{ github.ref_name }}"
-          CODE="$(python3 -c 'import tilawah; print(tilawah.__version__)')"
+          CODE="${{ steps.ver.outputs.version }}"
           [ "$TAG" = "v$CODE" ] || { echo "tag $TAG != code v$CODE"; exit 1; }
           head -1 debian/changelog | grep -q "($CODE-1)" || { echo "changelog top != $CODE-1"; exit 1; }
           echo "version OK: $TAG"
-      - name: Install build deps
-        run: sudo apt-get update -q && sudo apt-get install -y -q build-essential debhelper dh-python pybuild-plugin-pyproject devscripts python3-setuptools
-      - name: Python sdist/wheel
-        run: pip install build && python3 -m build
-      - name: Debian package
-        run: dpkg-buildpackage -us -uc -b && mv ../tilawah_*.deb .
-      - name: APT metadata
+
+      - name: Changelog consistency (untagged refs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |
-          mkdir -p apt-repo && cp tilawah_*.deb apt-repo/
-          (cd apt-repo && dpkg-scanpackages --multiversion . /dev/null | gzip -9c > Packages.gz)
+          CODE="${{ steps.ver.outputs.version }}"
+          if head -1 debian/changelog | grep -q "($CODE-1)"; then
+            echo "changelog top matches code $CODE-1"
+          else
+            echo "::warning::debian/changelog top entry does not match code version $CODE-1 - a tag push would fail this check"
+          fi
+
+      - name: Python sdist/wheel
+        run: pip install -q build && python3 -m build
+
+      # ONE builder. The previous pipeline ran dpkg-buildpackage here and
+      # packaging/build-deb.sh again in apt-pages: two different file layouts
+      # and two different control files under identical names and versions, so
+      # the package users installed from APT was never the package that was
+      # tested. Everything downstream now consumes THIS artifact.
+      - name: Debian package
+        id: deb
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q dpkg-dev
+          sh packaging/build-deb.sh
+          NAME="tilawah_${{ steps.ver.outputs.version }}-1_all.deb"
+          [ -f "$NAME" ] || { echo "expected $NAME, got: $(ls -1 tilawah_*.deb 2>/dev/null)"; exit 1; }
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      # build-deb.sh already asserts this internally; re-assert from the
+      # finished file here so a regression in the script cannot slip past.
+      - name: Assert built package version
+        run: |
+          NAME="${{ steps.deb.outputs.name }}"
+          WANT="${{ steps.ver.outputs.version }}-1"
+          GOT="$(dpkg-deb -f "$NAME" Version)"
+          [ "$GOT" = "$WANT" ] || { echo "package Version '$GOT' != '$WANT'"; exit 1; }
+          case "$GOT" in
+            0-1) echo "package still carries the packaging/control placeholder 0-1"; exit 1 ;;
+          esac
+          dpkg-deb -I "$NAME"
+          dpkg-deb -c "$NAME"
+          echo "package version OK: $GOT"
+
+      # Installability is part of "tested": a package that indexes fine but
+      # refuses to unpack is the failure APT users would actually hit.
+      - name: Smoke-test the package
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          DEB: ${{ steps.deb.outputs.name }}
+        run: |
+          set -eu
+          sudo apt-get install -y -q --no-install-recommends "./$DEB"
+          # Run from outside the checkout. /usr/bin/tilawah launches
+          # `python3 -c`, which puts the current directory on sys.path, so from
+          # the repository root it would import the source tree rather than the
+          # installed copy and prove nothing about the package.
+          cd /tmp
+          OUT="$(tilawah --version)"
+          [ "$OUT" = "tilawah $VERSION" ] || { echo "installed binary says '$OUT'"; exit 1; }
+          tilawah surahs 1 | grep -q "Al-Fatihah"
+          tilawah surahs 114 | grep -q "An-Nas"
+          MAN=/usr/share/man/man1/tilawah.1.gz
+          [ -f "$MAN" ] || { echo "no man page at $MAN"; exit 1; }
+          zcat "$MAN" | head -1 | grep -q "\"tilawah $VERSION\"" \
+            || { echo "man page .TH version not stamped:"; zcat "$MAN" | head -1; exit 1; }
+          echo "installed package OK: $OUT"
+
       # gh CLI is preinstalled on runners: no third-party Node action needed.
-      # (No upload-artifact step: the release itself is the permanent artifact.)
       - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -86,9 +164,16 @@ jobs:
           Terminal-native Qur'an audio player: stream 114 surahs, save offline
           audio, personal YouTube shelf, sleep timer, TUI with ambient visuals.
 
-          Install: `sudo apt install ./tilawah_*_all.deb`
-          (then `sudo apt install mpv yt-dlp ffmpeg` for audio + YouTube),
-          or `pip install` the attached wheel. Full guide in README.md.
+          Install from the APT repository (recommended):
+
+          ```bash
+          echo "deb [trusted=yes] https://alkokandiy.github.io/tilawah/ ./" \
+            | sudo tee /etc/apt/sources.list.d/tilawah.list
+          sudo apt update && sudo apt install tilawah
+          ```
+
+          Or install the attached .deb directly, or `pip install` the attached
+          wheel. Full guide in README.md.
           EOF
           if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
             echo "release already exists - uploading assets only"
@@ -98,34 +183,81 @@ jobs:
               --notes-file release-notes.md --latest
           fi
           gh release upload "${{ github.ref_name }}" \
-            dist/* tilawah_*.deb apt-repo/Packages.gz --clobber
+            dist/* "${{ steps.deb.outputs.name }}" --clobber
 
   apt-pages:
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      DEB: ${{ needs.build.outputs.deb }}
+      VERSION: ${{ needs.build.outputs.version }}
+      PAGES_URL: https://alkokandiy.github.io/tilawah
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - name: Install deploy deps
-        run: sudo apt-get update -q && sudo apt-get install -y -q dpkg-dev gzip git
-      # Pure git + dpkg tools: publishes apt-repo/ to the gh-pages branch so
-      # `sudo apt install tilawah` works straight from GitHub Pages.
-      - name: Publish APT repo to GitHub Pages
+        run: sudo apt-get update -q && sudo apt-get install -y -q dpkg-dev apt-utils gzip git
+
+      # The whole point of this job's rewrite: do NOT rebuild. Download the
+      # byte-identical .deb the build job tested and released, and index that.
+      - name: Download the released package
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sh packaging/publish-apt.sh
+          mkdir -p staging
+          gh release download "${{ github.ref_name }}" \
+            --pattern 'tilawah_*_all.deb' --dir staging
+          ls -l staging
+          COUNT="$(ls -1 staging/tilawah_*_all.deb | wc -l)"
+          [ "$COUNT" = "1" ] || { echo "expected exactly 1 .deb, found $COUNT"; exit 1; }
+          [ -f "staging/$DEB" ] || { echo "release has no $DEB"; exit 1; }
+          GOT="$(dpkg-deb -f "staging/$DEB" Version)"
+          [ "$GOT" = "$VERSION-1" ] || { echo "downloaded Version '$GOT' != '$VERSION-1'"; exit 1; }
+          echo "indexing the released artifact: $DEB ($GOT)"
+
+      - name: Build APT indexes
+        run: |
+          set -eu
+          cd staging
+          dpkg-scanpackages --multiversion . /dev/null > Packages
+          gzip -9kf Packages
+          grep -q "^Version: $VERSION-1$" Packages \
+            || { echo "Packages does not advertise $VERSION-1"; cat Packages; exit 1; }
+          cat > apt-release.conf <<'EOF'
+          APT::FTPArchive::Release::Origin "Tilawah";
+          APT::FTPArchive::Release::Label "Tilawah";
+          APT::FTPArchive::Release::Suite "stable";
+          APT::FTPArchive::Release::Codename "tilawah";
+          APT::FTPArchive::Release::Architectures "all";
+          APT::FTPArchive::Release::Components "./";
+          APT::FTPArchive::Release::Description "Tilawah terminal Qur'an player";
+          EOF
+          apt-ftparchive -c apt-release.conf release . > Release
+          rm -f apt-release.conf
+          cp ../packaging/install.sh .
+          # GitHub Pages runs Jekyll by default, which skips files and
+          # directories beginning with _ and can rewrite what it serves. An APT
+          # repository must be served byte-for-byte, so turn Jekyll off.
+          touch .nojekyll
+          ls -la
+
+      - name: Publish to the gh-pages branch
+        run: |
+          set -eu
+          # Stage outside the work tree first: the orphan checkout + clean
+          # below deletes every untracked file, which includes staging/.
           mkdir -p /tmp/aptpub
-          cp apt-repo/tilawah_*.deb apt-repo/Packages apt-repo/Packages.gz \
-             apt-repo/Release /tmp/aptpub/
-          cp packaging/install.sh /tmp/aptpub/
+          cp -a staging/. /tmp/aptpub/
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan gh-pages-pub
           git rm -rf --cached . >/dev/null 2>&1 || true
           git clean -fdx >/dev/null
-          cp /tmp/aptpub/* .
+          cp -a /tmp/aptpub/. .
           cat > README.md <<'EOF'
           # Tilawah APT repository
           served via GitHub Pages from this branch.
@@ -135,7 +267,37 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/tilawah.list
           sudo apt update && sudo apt install tilawah
           ```
+
+          The .deb here is the exact file attached to the matching GitHub
+          release - it is downloaded, not rebuilt. Do not commit to this branch
+          by hand; release.yml force-pushes over it.
           EOF
           git add -A
+          git status --short
           git commit -qm "APT repo for ${{ github.ref_name }}"
           git push --force origin gh-pages-pub:gh-pages
+
+      # LESSONS.md section G: "green CI without a moved server version means the
+      # deploy step failed silently". Check the server, not the dashboard.
+      - name: Verify the published repository serves the new version
+        run: |
+          set -eu
+          WANT="Version: $VERSION-1"
+          echo "waiting for $PAGES_URL/Packages to advertise $VERSION-1"
+          for attempt in $(seq 1 30); do
+            BODY="$(curl -fsSL --max-time 30 "$PAGES_URL/Packages" 2>/dev/null || true)"
+            if printf '%s\n' "$BODY" | grep -qx "$WANT"; then
+              echo "published OK after ${attempt} attempt(s):"
+              printf '%s\n' "$BODY" | grep -E '^(Package|Version|Filename|SHA256):'
+              exit 0
+            fi
+            echo "  attempt $attempt/30: not there yet"
+            sleep 20
+          done
+          echo "::error::$PAGES_URL/Packages never advertised $VERSION-1 (waited ~10 min)."
+          echo "The branch push reported success, so check: Pages is enabled and"
+          echo "set to deploy from the gh-pages branch root, and the Pages build"
+          echo "under the repository's Actions tab did not fail."
+          echo "--- what the server actually serves ---"
+          curl -fsSL --max-time 30 "$PAGES_URL/Packages" || echo "(could not fetch it at all)"
+          exit 1

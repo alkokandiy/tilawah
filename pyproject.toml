@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tilawah"
-version = "1.8.7"
+version = "1.9.0"
 description = "Terminal-native Qur'an audio player (mp3quran.net streaming + offline + YouTube shelf)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -16,7 +16,7 @@ optional-dependencies = { art = ["Pillow>=9"] }
 tilawah = "tilawah.cli:main"
 
 [project.urls]
-Homepage = "https://example.invalid/tilawah"
+Homepage = "https://github.com/alkokandiy/tilawah"
 
 [tool.setuptools.packages.find]
 include = ["tilawah*"]

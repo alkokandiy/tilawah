@@ -26,7 +26,9 @@ class DownloadError(Exception):
 class Cancelled(Exception):
     """Raised by progress callbacks to abort a download mid-file.
 
-    The partial file stays on disk so the next attempt resumes via Range.
+    The partial stays on disk as <dest>.part so the next attempt resumes via
+    Range. It is never left at the final name: a half-written surah that looks
+    complete is worse than no file, because every later check believes it.
     """
 
 
@@ -36,22 +38,35 @@ def _local_name(download_dir, reciter_name, surah_number):
 
 
 def already_cached(path):
+    """True only for a download that finished.
+
+    The final name is written by an atomic rename at the end of fetch(), so
+    its existence is the proof. Size is still checked as a floor against
+    files left by older versions, which wrote partials straight to this name.
+    """
     try:
         return Path(path).stat().st_size > MIN_VALID
     except OSError:
         return False
 
 
-def fetch(url, dest, progress=None, timeout=30):
-    """Download one URL to dest with resume. Returns dest path."""
+def fetch(url, dest, progress=None, timeout=30, force=False):
+    """Download one URL to dest with resume. Returns dest path.
+
+    Bytes go to <dest>.part and are renamed into place only once the transfer
+    completes, so an interrupted download can never be mistaken for a finished
+    one. force=True re-downloads even when the final file is present, which is
+    how a file left truncated by an older version gets repaired.
+    """
     dest = Path(dest)
+    part = dest.with_name(dest.name + ".part")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if already_cached(dest):
+    if already_cached(dest) and not force:
         if progress:
             sz = dest.stat().st_size
             progress(sz, sz)
         return dest
-    start = dest.stat().st_size if dest.exists() else 0
+    start = part.stat().st_size if part.exists() else 0
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     if start:
         req.add_header("Range", f"bytes={start}-")
@@ -66,7 +81,7 @@ def fetch(url, dest, progress=None, timeout=30):
         start = 0
     downloaded = start
     try:
-        with open(dest, mode) as fh:
+        with open(part, mode) as fh:
             while True:
                 try:
                     chunk = resp.read(CHUNK)
@@ -84,15 +99,21 @@ def fetch(url, dest, progress=None, timeout=30):
         except Exception:
             pass
     try:
-        final = dest.stat().st_size
+        final = part.stat().st_size
     except OSError:
         final = 0
     if final <= MIN_VALID:
         try:
-            os.remove(dest)  # error page, never audio: must not poison resumes
+            os.remove(part)  # error page, never audio: must not poison resumes
         except OSError:
             pass
         raise DownloadError(f"downloaded file too small, likely an error page: {url}")
+    if total and final < total:
+        # Short read that still ended cleanly. Keep the partial for the next
+        # resume, but do not promote it: that is the bug this guards against.
+        raise DownloadError(
+            f"download incomplete ({final} of {total} bytes): {url}")
+    os.replace(part, dest)
     return dest
 
 
