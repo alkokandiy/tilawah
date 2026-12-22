@@ -1253,3 +1253,118 @@ class SmallTerminalTest(unittest.TestCase):
         self.assertIn("too small", text)
         self.assertIn("20x15", text, "it should say what size it needs")
         self.assertIn("40x10", text, "and what size it has")
+
+
+class PlayerScreenTest(unittest.TestCase):
+    """What the Now Playing screen must actually tell the user.
+
+    It showed a truncated one-line description, a bar and a meter. It never
+    said what was coming next, never said whether the file was on disk, and
+    shuffle and repeat only appeared once they were already on — so there was
+    no way to find out the features existed.
+    """
+
+    class _Screen:
+        def __init__(self, h, w):
+            self.h, self.w = h, w
+            self.buf = [[" "] * w for _ in range(h)]
+
+        def getmaxyx(self):
+            return (self.h, self.w)
+
+        def addstr(self, y, x, s, *a):
+            assert 0 <= y < self.h and 0 <= x < self.w, f"({y},{x}) at {self.h}x{self.w}"
+            for i, c in enumerate(s):
+                if 0 <= x + i < self.w:
+                    self.buf[y][x + i] = c
+
+        def erase(self):
+            self.buf = [[" "] * self.w for _ in range(self.h)]
+
+        def refresh(self):
+            pass
+
+        def text(self):
+            return "\n".join("".join(r) for r in self.buf)
+
+    def _app(self, tracks):
+        import tempfile
+        from tilawah.tui import App
+        d = tempfile.mkdtemp()
+        store = Store(os.path.join(d, "t.db"))
+        p = Player(store=None, backend=DummyBackend())
+        p.set_queue(tracks)
+        p.play()
+        app = App(store, dict(config.DEFAULTS), p, [], d, refresh=False)
+        app.panel = 0
+        self.addCleanup(app.close)
+        self.addCleanup(store.close)
+        return app
+
+    def _tracks(self):
+        return [{"reciter": "Nasser Alqatami", "moshaf": "Hafs", "surah": n,
+                 "url": f"https://x/{n:03d}.mp3", "duration": 1405,
+                 "filepath": f"/x/{n:03d}.mp3", "_via": "saved file"}
+                for n in (23, 24, 25)]
+
+    def test_it_says_what_plays_next(self):
+        app = self._app(self._tracks())
+        sc = self._Screen(26, 90)
+        app._paint(sc, static_t=2.0)
+        screen = sc.text()
+        self.assertIn("next", screen)
+        self.assertIn("An-Nur", screen, "the next surah should be named")
+
+    def test_shuffle_and_repeat_are_visible_when_off(self):
+        app = self._app(self._tracks())
+        sc = self._Screen(26, 90)
+        app._paint(sc, static_t=2.0)
+        screen = sc.text()
+        self.assertIn("shuffle off", screen,
+                      "a control the user cannot see is a control they cannot find")
+        self.assertIn("repeat off", screen)
+
+    def test_it_says_whether_the_file_is_on_disk(self):
+        app = self._app(self._tracks())
+        sc = self._Screen(26, 90)
+        app._paint(sc, static_t=2.0)
+        self.assertIn("on disk", sc.text())
+
+        streamed = [dict(t, filepath="", _via="stream") for t in self._tracks()]
+        app2 = self._app(streamed)
+        sc2 = self._Screen(26, 90)
+        app2._paint(sc2, static_t=2.0)
+        self.assertIn("streaming", sc2.text())
+
+    def test_the_arabic_name_is_on_the_screen(self):
+        app = self._app(self._tracks())
+        sc = self._Screen(26, 90)
+        app._paint(sc, static_t=2.0)
+        self.assertIn("المؤمنون", sc.text(),
+                      "a Qur'an player should name the surah in Arabic")
+
+    def test_the_player_grows_with_the_terminal(self):
+        app = self._app(self._tracks())
+        small, large = self._Screen(20, 90), self._Screen(40, 90)
+        app._paint(small, static_t=2.0)
+        app._paint(large, static_t=2.0)
+
+        def box_rows(sc):
+            return sum(1 for row in sc.buf if "║" in "".join(row))
+
+        self.assertGreater(box_rows(large), box_rows(small),
+                           "the box was a fixed 13 rows whatever the terminal")
+
+
+class VisualiserTest(unittest.TestCase):
+    def test_the_top_row_of_the_meter_can_light(self):
+        # thresholds were (height - r) / height, so row 0 needed v >= 1.0 and
+        # never filled. At height 2 that blinded half the meter.
+        import math
+        from tilawah import art
+        curve = {"v": [abs(math.sin(i / 7.0)) * 0.95 for i in range(200)],
+                 "hop": 0.5}
+        rows = art.pulse_rows(curve, 30.0, 300.0, 40, height=2)
+        self.assertTrue(rows, "the meter returned nothing")
+        self.assertIn("\u2588", rows[0],
+                      "the top row of the meter must be reachable")

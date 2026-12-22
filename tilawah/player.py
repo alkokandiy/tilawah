@@ -438,6 +438,26 @@ class Player:
             return self.queue[self.index]
         return None
 
+    def peek_next(self):
+        """The track that will play when this one ends, or None.
+
+        The interface had no way to say what was coming, so a queue of 114
+        surahs gave no sense of place at all.
+        """
+        if not self.queue:
+            return None
+        if self.repeat == "one":
+            return self.current()
+        seq = self._order if self.shuffle else list(range(len(self.queue)))
+        at = self._seq_pos()
+        if at < 0:
+            return None
+        if at + 1 < len(seq):
+            return self.queue[seq[at + 1]]
+        if self.repeat == "all":
+            return self.queue[seq[0]]
+        return None
+
     def queue_view(self):
         cur = self._seq_pos()
         names = []

@@ -72,14 +72,21 @@ HINTS = {
 
 
 def progress_bar(frac, width):
+    """A line with the position marked on it.
+
+    [###----] reads like a 1990s download. A rule with a head on it says the
+    same thing and gets out of the way, which is the whole brief for a player
+    you leave running while you listen.
+    """
+    width = max(3, width)
     frac = min(1.0, max(0.0, frac or 0.0))
-    fill = int(width * frac)
-    return "[" + "#" * fill + "-" * (width - fill) + "]"
+    head = int(round((width - 1) * frac))
+    return "\u2501" * head + "\u25cf" + "\u2500" * (width - 1 - head)
 
 
 def vol_bar(vol, width=10):
-    fill = int(width * max(0, min(100, vol)) / 100)
-    return "[" + "|" * fill + " " * (width - fill) + "]"
+    fill = int(round(width * max(0, min(100, vol)) / 100))
+    return "\u258e" * fill + "\u00b7" * (width - fill)
 
 
 class App:
@@ -280,6 +287,33 @@ class App:
                 self.cfg.get("download_dir", "~/Tilawah"), t["reciter"], s))
         except Exception:
             return ""
+
+    def _saved_set(self, reciter):
+        """Which surahs of this reciter are already on disk.
+
+        One listdir per reciter, cached for a second. Asking the filesystem
+        per row per frame would be 114 stat calls twelve times a second, and
+        the list is the one place the answer actually matters: there was no
+        way at all to tell a saved surah from one that would stream.
+        """
+        now = time.time()
+        hit = getattr(self, "_saved_cache", None)
+        if hit and hit[0] == reciter and now - hit[1] < 1.0:
+            return hit[2]
+        found = set()
+        try:
+            dd = os.path.expanduser(self.cfg.get("download_dir", "~/Tilawah"))
+            folder = os.path.dirname(downloader._local_name(dd, reciter, 1))
+            for name in os.listdir(folder):
+                stem = name.split(".")[0]
+                if stem.isdigit():
+                    full = os.path.join(folder, name)
+                    if name.endswith(".mp3") and downloader.already_cached(full):
+                        found.add(int(stem))
+        except OSError:
+            pass
+        self._saved_cache = (reciter, now, found)
+        return found
 
     def _is_saved(self, t):
         fp = t.get("filepath") or self._track_file(t)
@@ -1392,13 +1426,21 @@ class App:
             self._prompt(stdscr, h, w, "paste link, Enter fetches its audio: ", self.buf)
 
     def _now_box(self, stdscr, h, w, t):
-        cur = self.player.current()
+        """The player, sized to the terminal it is in.
+
+        This was a fixed 56x13 box pinned near the top left, so on any normal
+        terminal it sat in a corner with most of the screen empty beneath it.
+        It now takes a readable measure of the width and the height that is
+        actually free, and the extra height goes to the meter.
+        """
         by, bx = self.box
-        bw, bh = min(w - 4, 56), 13
-        y = min(max(2, by), max(2, h - bh - 4))
+        bw = max(40, min(w - 4, 72))
+        avail = h - 6                      # title, rule, two footer lines, margins
+        bh = max(13, min(avail, 24))
+        y = min(max(2, by), max(2, h - bh - 3))
         x = min(max(1, bx), max(1, w - bw - 1))
         self._frame(stdscr, y, x, bw, bh, "Now Playing")
-        lines = self._now_lines(bw - 2, t)
+        lines = self._now_lines(bw - 2, t, rows=bh - 2)
         for i in range(bh - 2):
             self._frow(stdscr, y + 1 + i, x, bw,
                        lines[i] if i < len(lines) else "")
@@ -1413,56 +1455,130 @@ class App:
             return "NO SOUND here: sudo apt install mpv"
         return ""
 
-    def _now_lines(self, width, t):
-        from . import ytpl   # deferred like everywhere else it is used
+    @staticmethod
+    def _mid(text, width):
+        """Centre a line, never wider than the box."""
+        text = text[:width]
+        return " " * max(0, (width - len(text)) // 2) + text
+
+    def _now_lines(self, width, t, rows=11):
+        """The Now Playing screen.
+
+        It used to be six cramped lines: a truncated one-line description, a
+        status line, a bar, the meter, and a pill row. Nothing said what was
+        coming next, nothing said whether the file was on disk, and shuffle
+        and repeat only appeared once they were already on, so there was no
+        way to discover them. The Arabic name of the surah was never shown at
+        all, in a Qur'an player.
+        """
+        from . import ytpl
         cur = self.player.current()
         if not cur:
-            return ["", "Nothing playing yet.",
-                    "Tab -> Reciters, Enter on a surah.",
-                    "", f"Your {len(ytpl.SHELF_TRACKS)}-track shelf lives under My Shelf."]
-        fav = self.store.is_favorite(cur.get("reciter", ""), cur.get("moshaf", ""),
-                                     cur.get("surah") or 0) if cur.get("surah") else False
-        desc = self.player.describe(cur)
-        if fav:
-            desc = "* " + desc
-        try:
-            buffering = self.player.backend.buffering()
-        except Exception:
-            buffering = False
-        state = "buffering..." if buffering else (
-            "paused" if self.player.paused else ("playing" if self.player.playing else "stopped"))
-        vol = "muted" if self.player.muted else f"vol {self.player.volume} {vol_bar(self.player.volume, 8)}"
-        pills = []
-        if self.player.shuffle:
-            pills.append("shuffle")
-        pills.append(f"repeat {self.player.repeat}")
-        if self.player.sleep_left() > 0:
-            pills.append("sleep on")
-        kbps = ""
-        try:
-            k = self.player.backend.audio_kbps()
-            kbps = f" - {k}kbps" if k else ""
-        except Exception:
-            pass
+            return ["", self._mid("Tilawah", width),
+                    self._mid("a Qur'an player for the terminal", width), "",
+                    self._mid("2  Reciters, then Enter on a surah", width),
+                    "",
+                    self._mid(f"{len(ytpl.SHELF_TRACKS)} tracks wait under 3  My Shelf",
+                              width)]
+
+        out = []
+        note = self._audio_note()
+        if note:
+            out.append(self._mid(note, width))
+        s = by_number(cur.get("surah") or 0) or {}
+        arabic = s.get("arabic") or ""
+        if cur.get("surah") and s:
+            title = f"{cur['surah']:03d}  {s.get('translit', '')}"
+        else:
+            title = (cur.get("title") or "")[:width]
+        who = cur.get("reciter", "")
+        narration = cur.get("moshaf") or ""
+        if narration:
+            who = f"{who}  \u00b7  {narration}"
+
+        out.append("")
+        if arabic:
+            out.append(self._mid(arabic, width))
+        out.append(self._mid(title, width))
+        out.append(self._mid(who, width))
+        out.append("")
+
+        # Progress, with the clock on either side of the bar rather than
+        # buried in a status string.
+        el, tot = (self.player.time_text().split(" / ") + ["", ""])[:2]
+        barw = max(8, width - len(el) - len(tot) - 4)
+        line = f" {el} {progress_bar(self._frac(), barw)} {tot}"
+        while len(line) > width and barw > 8:
+            barw -= 1
+            line = f" {el} {progress_bar(self._frac(), barw)} {tot}"
+        out.append(line)
+        out.append("")
+
+        # Whatever height is left belongs to the meter.
+        # next line, blank, two status rows, and the audio warning if present
+        fixed = len(out) + 4 + (1 if self._audio_note() else 0)
+        vh = max(1, min(5, rows - fixed))         # calm, not a spectrum analyser
         lively = self.player.playing and not self.player.paused
-        viz = [art.bars(max(10, width - 2), t, lively)]
+        viz = []
         try:
             dd = self.player.backend.dur() or cur.get("duration") or 0
             pp = self.player.backend.pos() or 0
         except Exception:
             dd, pp = 0, 0
         if cur.get("_nrg") and dd:
-            prow = art.pulse_rows(cur["_nrg"], pp, dd, max(10, width - 2), height=2)
-            if len(prow) >= 4:
-                viz = prow[:4]
-        lines = [desc[:width],
-                 f"{state}{kbps}   {self.player.time_text()}   {vol}",
-                 progress_bar(self._frac(), max(10, width - 2))] + viz + [
-                 " ".join(pills)]
-        note = self._audio_note()
-        if note:
-            lines.insert(1, note[:width])
-        return lines
+            viz = art.pulse_rows(cur["_nrg"], pp, dd, width - 2,
+                                 height=max(2, vh // 2))
+        if not viz:
+            viz = [art.bars(width - 2, t + i * 0.15, lively)
+                   for i in range(max(1, vh))]
+        out += [" " + v for v in viz[:vh]]
+        while len(out) < rows - 4:
+            out.append("")
+
+        nxt = self.player.peek_next()
+        if nxt and nxt is not cur:
+            ns = by_number(nxt.get("surah") or 0) or {}
+            label = f"{nxt['surah']:03d}  {ns.get('translit','')}" \
+                if nxt.get("surah") and ns else (nxt.get("title") or "")
+            out.append(f" next   {label}"[:width])
+        elif self.player.repeat == "one":
+            out.append(" next   this one again")
+        else:
+            out.append(" next   end of the list")
+        out.append("")
+
+        # Every control's state, on or off, so the keys can be discovered.
+        state = "paused" if self.player.paused else (
+            "playing" if self.player.playing else "stopped")
+        try:
+            if self.player.backend.buffering():
+                state = "buffering"
+        except Exception:
+            pass
+        saved = "on disk" if (cur.get("filepath") or
+                              cur.get("_via") == "saved file") else "streaming"
+        fav = False
+        if cur.get("surah"):
+            try:
+                fav = self.store.is_favorite(cur.get("reciter", ""),
+                                             cur.get("moshaf", ""),
+                                             cur.get("surah") or 0)
+            except Exception:
+                fav = False
+        bits = [state, saved,
+                "shuffle on" if self.player.shuffle else "shuffle off",
+                f"repeat {self.player.repeat}"]
+        if fav:
+            bits.append("favourite")
+        if self.player.sleep_left() > 0:
+            bits.append(f"sleep {int(self.player.sleep_left() // 60) + 1}m")
+        out.append((" " + "   ".join(bits))[:width])
+
+        vol = "muted" if self.player.muted else \
+            f"vol {self.player.volume} {vol_bar(self.player.volume, 10)}"
+        out.append(f" {vol}"[:width])
+
+        return out[:rows]
 
     def _library(self, stdscr, h, w):
         if self.list_view == "favs":
@@ -1511,13 +1627,17 @@ class App:
                               self.C("highlight") if sel else self.C("text"))
             except curses.error:
                 pass
+        saved = self._saved_set(r["name"]) if r else set()
         for i in range(min(len(nums) - s_top, maxrows)):
             try:
                 n = nums[s_top + i]
                 sel = (s_top + i == self.sur_sel) and self.col == 1
                 mark = "> " if s_top + i == self.sur_sel else "  "
-                room = max(0, w - hw - 1 - len(mark) - 6)
-                label = f"{mark}{n:03d} - {self.surah_label(n, room)}"
+                room = max(0, w - hw - 1 - len(mark) - 8)
+                # A filled dot means the file is already on disk and will not
+                # be streamed. Nothing in the list said so before.
+                dot = "\u25cf" if n in saved else "\u00b7"
+                label = f"{mark}{dot} {n:03d} - {self.surah_label(n, room)}"
                 stdscr.addstr(3 + i, hw, label[:w - hw - 1],
                               self.C("highlight") if sel else self.C("text"))
             except curses.error:

@@ -332,16 +332,29 @@ def pulse_rows(curve, pos, dur, width, height=4):
     from . import nrg as _nrg
     if not curve or not dur or dur <= 0:
         return []
-    height = max(2, height)  # height 1 blinds the meter (threshold would be 1.0)
+    height = max(2, height)
     n = len(curve["v"])
     span = max(8.0, dur * 0.06)  # seconds of history on screen
     vals = []
     for i in range(width):
         back = span * (width - 1 - i) / max(1, width - 1)
         vals.append(_nrg.at(curve, pos - back, dur))
+    # Thresholds must land strictly inside (0, 1): with (height - r) / height
+    # the top row needed v >= 1.0, which a normalised curve essentially never
+    # reaches, so the top row never lit. At height 2 that blinded half the
+    # meter and all the user saw was the dotted mirror underneath.
     rows = []
     for r in range(height):
-        thresh = (height - r) / height
-        rows.append("".join(BARS[7] if v >= thresh else " " for v in vals))
-    mirror = [row.replace(" ", ".") for row in reversed(rows)]
+        thresh = (height - r) / (height + 1)
+        cells = []
+        for v in vals:
+            if v >= thresh:
+                cells.append(BARS[7])
+            elif v >= thresh - (1.0 / (height + 1)) * 0.5:
+                cells.append(BARS[3])      # half step, so the edge is not a cliff
+            else:
+                cells.append(" ")
+        rows.append("".join(cells))
+    mirror = [row.replace(BARS[7], BARS[2]).replace(BARS[3], BARS[0])
+              for row in reversed(rows)]
     return rows + mirror
